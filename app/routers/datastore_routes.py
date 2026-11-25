@@ -708,12 +708,27 @@ async def list_schemas(
     request: Request,
     project_id: str | None = None,
     module_id: str | None = None,
+    summary: bool = False,
+    limit: int | None = None,
+    offset: int = 0,
 ):
+    # summary=true -> only table_name / domain_name / label / project_id / module_id /
+    # created_at / field_count (no field definitions). Load one model's full
+    # definition on demand with GET /datastore/schemas/{table_name}.
     from ..db.repositories.datastore_repo import list_schemas as _list
     schemas = await _list(project_id, module_id)
     schemas = await _apply_schemas_rules(request, schemas)
+    total = len(schemas)
+    if limit is not None:
+        schemas = schemas[max(offset, 0): max(offset, 0) + max(limit, 0)]
+    if summary:
+        schemas = [
+            {**{k: v for k, v in s.items() if k != "schema"},
+             "field_count": len(s.get("schema") or [])}
+            for s in schemas
+        ]
     return {
-        "status": "success", "count": len(schemas), "schemas": schemas,
+        "status": "success", "count": len(schemas), "total": total, "schemas": schemas,
         "project_id": project_id, "module_id": module_id,
     }
 
@@ -741,6 +756,9 @@ async def get_schema_route(table_name: str, request: Request):
         "label":      schema_result.get("label") if isinstance(schema_result, dict) else None,
         "schema":     schema_list,
         "db_backend": db_backend,
+        "domain_name": schema_result.get("domain_name") if isinstance(schema_result, dict) else None,
+        "project_id":  schema_result.get("project_id") if isinstance(schema_result, dict) else None,
+        "module_id":   schema_result.get("module_id") if isinstance(schema_result, dict) else None,
     }
 
 
