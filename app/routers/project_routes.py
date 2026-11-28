@@ -20,6 +20,14 @@ with the project; entering a user there links them to RBAC (project membership
   8. PUT    /projects/{id}/users/{user_id}/roles      → replace the user's roles in this project
   9. DELETE /projects/{id}/users/{user_id}            → remove the user from the project
 
+Project roles (admin only). Each project also has its own roles and role-permission
+tables (<project>_role, <project>_role_permission, <project>_user_role):
+ 10. GET    /projects/{id}/roles                      → this project's roles
+ 11. POST   /projects/{id}/roles                      → create a role in this project
+ 12. GET    /projects/{id}/roles/{role_id}            → role + its permissions
+ 13. DELETE /projects/{id}/roles/{role_id}            → delete the role
+ 14. PUT    /projects/{id}/roles/{role_id}/permissions → replace the role's permission set
+
 Modules (see module_routes.py) live inside a project:
 Project → Module → Domain model.
 """
@@ -159,3 +167,55 @@ async def remove_project_user_route(project_id: str, user_id: str, request: Requ
                                     caller: dict = Depends(require_admin)):
     from ..services import project_user_service as svc
     return await svc.remove_user(caller, project_id, user_id)
+
+
+# ── Project roles (per-project role + role-permission tables) ─────────────────
+
+class CreateProjectRoleRequest(BaseModel):
+    name: str
+    description: str | None = None
+
+
+class SetProjectRolePermissionsRequest(BaseModel):
+    permission_ids: list[str] = []
+
+
+@router.get("/{project_id}/roles", summary="List the project's roles")
+@handle_errors
+async def list_project_roles_route(project_id: str, request: Request,
+                                   caller: dict = Depends(require_admin)):
+    from ..services import project_role_service as svc
+    return await svc.list_roles(project_id)
+
+
+@router.post("/{project_id}/roles", summary="Create a role in this project")
+@handle_errors
+async def create_project_role_route(project_id: str, body: CreateProjectRoleRequest, request: Request,
+                                    caller: dict = Depends(require_admin)):
+    from ..services import project_role_service as svc
+    return await svc.create_role(project_id, body.name, body.description)
+
+
+@router.get("/{project_id}/roles/{role_id}", summary="One project role + its permissions")
+@handle_errors
+async def get_project_role_route(project_id: str, role_id: str, request: Request,
+                                 caller: dict = Depends(require_admin)):
+    from ..services import project_role_service as svc
+    return await svc.get_role(project_id, role_id)
+
+
+@router.delete("/{project_id}/roles/{role_id}", summary="Delete a project role")
+@handle_errors
+async def delete_project_role_route(project_id: str, role_id: str, request: Request,
+                                    caller: dict = Depends(require_admin)):
+    from ..services import project_role_service as svc
+    return await svc.delete_role(project_id, role_id)
+
+
+@router.put("/{project_id}/roles/{role_id}/permissions", summary="Replace a project role's permissions")
+@handle_errors
+async def set_project_role_permissions_route(project_id: str, role_id: str,
+                                             body: SetProjectRolePermissionsRequest, request: Request,
+                                             caller: dict = Depends(require_admin)):
+    from ..services import project_role_service as svc
+    return await svc.set_role_permissions(project_id, role_id, body.permission_ids)

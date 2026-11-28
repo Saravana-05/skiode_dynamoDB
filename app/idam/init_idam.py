@@ -79,8 +79,16 @@ async def _run(conn, statements: list[str]) -> None:
 async def migrate_rbac_user_roles(conn) -> None:
     """Make rbac_user_roles.user_id INT8 and give the table a surrogate PK. Rerunnable."""
     # --- 1. user_id VARCHAR/TEXT -> INT8 -------------------------------------
+    is_crdb = "cockroach" in (await conn.fetchval("SELECT version()") or "").lower()
     col_type = await conn.fetchval(USER_ID_TYPE_SQL)
-    if col_type in ("character varying", "text", "string"):
+    if col_type in ("character varying", "text", "string") and not is_crdb:
+        # plain PostgreSQL can change the type in place
+        await _run(conn, [
+            "DELETE FROM rbac_user_roles WHERE user_id !~ '^[0-9]+$'",
+            "ALTER TABLE rbac_user_roles ALTER COLUMN user_id TYPE BIGINT USING user_id::BIGINT",
+        ])
+        print("  ok: rbac_user_roles.user_id converted to BIGINT")
+    elif col_type in ("character varying", "text", "string"):
         await _run(conn, [
             "ALTER TABLE rbac_user_roles ADD COLUMN IF NOT EXISTS user_id_new INT8",
             "UPDATE rbac_user_roles SET user_id_new = user_id::INT8 WHERE user_id ~ '^[0-9]+$'",
@@ -97,7 +105,15 @@ async def migrate_rbac_user_roles(conn) -> None:
 
     # --- 2. surrogate primary key --------------------------------------------
     pk_cols = [r["column_name"] for r in await conn.fetch(PK_COLUMNS_SQL)]
-    if pk_cols != ["id"]:
+    if pk_cols != ["id"] and not is_crdb:
+        await _run(conn, [
+            "ALTER TABLE rbac_user_roles ADD COLUMN IF NOT EXISTS id UUID NOT NULL DEFAULT gen_random_uuid()",
+            "ALTER TABLE rbac_user_roles DROP CONSTRAINT IF EXISTS rbac_user_roles_pkey",
+            "ALTER TABLE rbac_user_roles ADD PRIMARY KEY (id)",
+            "CREATE INDEX IF NOT EXISTS idx_rbac_user_roles_user ON rbac_user_roles (user_id)",
+        ])
+        print("  ok: rbac_user_roles primary key moved to surrogate id")
+    elif pk_cols != ["id"]:
         await _run(conn, [
             "ALTER TABLE rbac_user_roles ADD COLUMN IF NOT EXISTS id UUID NOT NULL DEFAULT gen_random_uuid()",
             "ALTER TABLE rbac_user_roles ALTER PRIMARY KEY USING COLUMNS (id)",
@@ -152,7 +168,10 @@ async def init():
             # Per-project user tables (named after the project) for projects that
             # existed before this feature. Users already in idam.user_project are
             # copied in so nothing is lost.
-            from ..db.repositories.postgres import project_user_repo
+            from ..db.repositories.postgres import project_user_repo, project_role_repo
+            # role tables from the earlier version (idam.<project>_role ...) -> project schemas
+            for line in await project_role_repo.migrate_from_idam():
+                print(f"  moved: {line}")
             for r in await conn.fetch("SELECT id FROM projects ORDER BY id"):
                 name = await project_user_repo.ensure_table(r["id"])
                 await conn.execute(
@@ -160,6 +179,9 @@ async def init():
                     f"WHERE project_id = $1 ON CONFLICT DO NOTHING", r["id"],
                 )
                 print(f"  ok: project {r['id']} -> idam.{name}")
+                from ..db.repositories.postgres import project_role_repo
+                schema = await project_role_repo.ensure_tables(r["id"])
+                print(f"  ok: project {r['id']} -> {schema}.rbac_role / rbac_role_permission / rbac_user_role")
         else:
             print("  rbac_user_roles missing - run `python -m app.db.init_rbac` then re-run this.")
     finally:
