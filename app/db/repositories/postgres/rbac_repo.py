@@ -185,7 +185,15 @@ async def get_user_roles(user_id, project_id=None, all_projects=False):
         """,
         int(user_id), int(project_id) if project_id is not None else None, bool(all_projects),
     )
-    return [dict(r) for r in rows]
+    roles = [dict(r) for r in rows]
+    # + roles that live in the project's own <project>_role tables
+    from . import project_role_repo
+    seen = {r["id"] for r in roles}
+    for r in await project_role_repo.user_roles(user_id, project_id, bool(all_projects)):
+        if r["id"] not in seen:
+            roles.append(r)
+            seen.add(r["id"])
+    return sorted(roles, key=lambda r: r["name"])
 
 
 async def set_user_roles(user_id, role_ids, project_id=None):
@@ -222,7 +230,15 @@ async def get_user_permissions(user_id, project_id=None, all_projects=False):
         """,
         int(user_id), int(project_id) if project_id is not None else None, bool(all_projects),
     )
-    return [{"resource": r["resource"], "action": r["action"]} for r in rows]
+    perms = [{"resource": r["resource"], "action": r["action"]} for r in rows]
+    # + permissions granted through the project's own roles
+    from . import project_role_repo
+    have = {(x["resource"], x["action"]) for x in perms}
+    for x in await project_role_repo.user_permissions(user_id, project_id, bool(all_projects)):
+        if (x["resource"], x["action"]) not in have:
+            perms.append(x)
+            have.add((x["resource"], x["action"]))
+    return sorted(perms, key=lambda x: (x["resource"], x["action"]))
 
 
 # ── Users (for the "User Roles" screen) — reads idam."user" ───────────────────

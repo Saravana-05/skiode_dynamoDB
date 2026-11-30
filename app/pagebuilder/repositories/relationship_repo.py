@@ -15,7 +15,7 @@ so no manual migration step is required.
 import json
 from datetime import datetime, timezone
 
-from ....core.database import execute, fetch, fetchrow, ensure_pool
+from app.core.database import execute, fetch, fetchrow, ensure_pool
 
 
 # ── domain_relationships ────────────────────────────────────────

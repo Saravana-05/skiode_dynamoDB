@@ -1,7 +1,7 @@
 from fastapi import APIRouter
 from fastapi.responses import JSONResponse
-from ..services.grid_layout_service import GridLayoutService
-from ..utils.responses import success_response, error_response
+from app.pagebuilder.services.grid_layout_service import GridLayoutService
+from app.utils.responses import success_response, error_response
 from pydantic import BaseModel
 from typing import Any, Dict, Optional
 

@@ -7,9 +7,9 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, field_validator
 
-from ..core.security import verify_token
-from ..services.pages_service import PagesService
-from ..utils.responses import success_response, error_response
+from app.core.security import verify_token
+from app.pagebuilder.services.pages_service import PagesService
+from app.utils.responses import success_response, error_response
 
 router = APIRouter(prefix="/pages", tags=["Pages"])
 

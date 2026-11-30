@@ -18,7 +18,7 @@ POST /datastore/create, or filter GET /datastore/schemas?module_id=...).
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
-from ..utils.decorators import handle_errors
+from app.utils.decorators import handle_errors
 
 router = APIRouter(tags=["Modules"])
 
@@ -42,51 +42,51 @@ def _raise_if_error(result: dict) -> dict:
 @router.post("/projects/{project_id}/modules", summary="Create a module inside a project")
 @handle_errors
 async def create_module_route(project_id: str, body: CreateModuleRequest, request: Request):
-    from ..services.module_service import create_module
+    from app.services.module_service import create_module
     return _raise_if_error(await create_module(project_id, body.model_dump()))
 
 
 @router.get("/projects/{project_id}/modules", summary="List the modules of a project")
 @handle_errors
 async def list_project_modules_route(project_id: str, request: Request):
-    from ..services.module_service import list_modules
+    from app.services.module_service import list_modules
     return _raise_if_error(await list_modules(project_id))
 
 
 @router.get("/modules", summary="List all modules (optionally filtered by project_id)")
 @handle_errors
 async def list_modules_route(request: Request, project_id: str | None = None):
-    from ..services.module_service import list_modules
+    from app.services.module_service import list_modules
     return _raise_if_error(await list_modules(project_id))
 
 
 @router.get("/modules/{module_id}", summary="Get one module")
 @handle_errors
 async def get_module_route(module_id: str, request: Request):
-    from ..services.module_service import get_module
+    from app.services.module_service import get_module
     return _raise_if_error(await get_module(module_id))
 
 
 @router.put("/modules/{module_id}", summary="Update a module")
 @handle_errors
 async def update_module_route(module_id: str, body: UpdateModuleRequest, request: Request):
-    from ..services.module_service import update_module
+    from app.services.module_service import update_module
     return _raise_if_error(await update_module(module_id, body.model_dump()))
 
 
 @router.delete("/modules/{module_id}", summary="Delete a module (only when it has no domain models)")
 @handle_errors
 async def delete_module_route(module_id: str, request: Request):
-    from ..services.module_service import delete_module
+    from app.services.module_service import delete_module
     return _raise_if_error(await delete_module(module_id))
 
 
 @router.get("/modules/{module_id}/domains", summary="List the domain models and drafts inside a module")
 @handle_errors
 async def list_module_domains_route(module_id: str, request: Request):
-    from ..services.module_service import get_module
-    from ..db.repositories.datastore_repo import list_schemas
-    from ..db.repositories.domain_draft_repo import list_drafts
+    from app.services.module_service import get_module
+    from app.db.repositories.datastore_repo import list_schemas
+    from app.db.repositories.domain_draft_repo import list_drafts
 
     module = _raise_if_error(await get_module(module_id))["data"]
     schemas = await list_schemas(None, module["id"])

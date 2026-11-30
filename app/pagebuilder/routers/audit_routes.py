@@ -1,5 +1,5 @@
 from fastapi import APIRouter, Query
-from ..utils.decorators import handle_errors
+from app.utils.decorators import handle_errors
 
 router = APIRouter(prefix="/audit", tags=["Audit"])
 
@@ -15,7 +15,7 @@ async def get_audit_logs(
     Query audit_log table.
     Filter by user_id optionally.
     """
-    from ..core.database import fetch
+    from app.core.database import fetch
 
     conditions = []
     params = []
@@ -50,7 +50,7 @@ async def get_error_logs(
     """
     Query error_log table — only shows requests with status >= 400.
     """
-    from ..core.database import fetch
+    from app.core.database import fetch
 
     rows = await fetch(
         """
@@ -71,7 +71,7 @@ async def get_log_by_request_id(request_id: str):
     Find a specific request by its request_id.
     Useful when frontend reports an error with X-Request-ID header.
     """
-    from ..core.database import fetch
+    from app.core.database import fetch
     from fastapi import HTTPException
 
     rows = await fetch(

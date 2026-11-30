@@ -5,10 +5,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from .core.config import settings
 from .middleware.audit_log_middleware import AuditLogMiddleware
-from .routers import calendar_account_routes, calendar_event_routes, oauth_routes, \
-    organization_routes, auth_routes, test_routes, employee_routes, datastore_routes, \
-    audit_routes, query_builder_routes, user_interaction_routes, grid_layout_routes, \
-    saved_templates_routes, project_routes, module_routes, rbac_routes,abac_routes, pages_routes
+from app.routers import calendar_account_routes, calendar_event_routes, oauth_routes, organization_routes, auth_routes, test_routes, employee_routes, datastore_routes, project_routes
+from app.pagebuilder.routers import audit_routes, query_builder_routes, user_interaction_routes, grid_layout_routes, saved_templates_routes, pages_routes
+from app.dmoc.routers import module_routes, rbac_routes, abac_routes
 from mangum import Mangum
 
 # ── Audit log setup ─────────────────────────────────────────────

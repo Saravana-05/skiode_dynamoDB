@@ -1,6 +1,6 @@
-from ..utils.query_loader import load_queries
-from ..core.database import fetch, fetchrow, execute
-from ..utils.json_serializers import to_jsonb, from_jsonb
+from app.utils.query_loader import load_queries
+from app.core.database import fetch, fetchrow, execute
+from app.utils.json_serializers import to_jsonb, from_jsonb
 
 queries = load_queries()
 

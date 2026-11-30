@@ -98,7 +98,7 @@ CREATE TABLE IF NOT EXISTS page_versions (
 );
 CREATE INDEX IF NOT EXISTS idx_page_versions_page_status ON page_versions (page_id, status);
 
--- Who may view the published page (see utils/page_access.py).
+-- Who may view the published page (see pagebuilder/utils/page_access.py).
 -- visibility is public, authenticated or restricted. Safe to run more than once.
 ALTER TABLE pages ADD COLUMN IF NOT EXISTS visibility VARCHAR NOT NULL DEFAULT 'authenticated';
 ALTER TABLE pages ADD COLUMN IF NOT EXISTS allowed_emails JSONB NOT NULL DEFAULT '[]'::jsonb;

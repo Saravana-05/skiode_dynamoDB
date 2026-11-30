@@ -3,8 +3,8 @@ from fastapi import APIRouter
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
-from ..services.saved_templates_service import SavedTemplatesService
-from ..utils.responses import success_response, error_response
+from app.pagebuilder.services.saved_templates_service import SavedTemplatesService
+from app.utils.responses import success_response, error_response
 
 router = APIRouter(prefix="/saved-templates", tags=["Saved Templates"])
 

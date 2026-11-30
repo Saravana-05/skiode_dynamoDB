@@ -32,10 +32,10 @@ except GET /rbac/me which any logged-in user can call.
 from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, SecretStr
 
-from ..dependencies.auth_dependency import get_current_user
-from ..dependencies.rbac_dependency import require_admin
-from ..services import rbac_service as svc
-from ..utils.decorators import handle_errors
+from app.dependencies.auth_dependency import get_current_user
+from app.dependencies.rbac_dependency import require_admin
+from app.services import rbac_service as svc
+from app.utils.decorators import handle_errors
 
 router = APIRouter(prefix="/rbac", tags=["RBAC"])
 admin = [Depends(require_admin)]

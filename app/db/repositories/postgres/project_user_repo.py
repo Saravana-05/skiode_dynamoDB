@@ -34,6 +34,7 @@ Prerequisites (run once): python -m app.db.init_rbac ; python -m app.idam.init_i
 import re
 
 from ....core.database import ensure_pool, execute, fetch, fetchrow
+from . import project_role_repo
 
 _REGISTRY = "idam.project_user_table"
 
@@ -158,6 +159,7 @@ async def add_user(project_id, user_id, role_ids: list[str] | None = None,
     role_ids=[...] -> replace the user's roles inside this project
     """
     table = _q(await ensure_table(project_id))
+    await project_role_repo.ensure_tables(project_id)
     pid, uid = int(project_id), int(user_id)
     pool = await ensure_pool()
     async with pool.acquire() as conn:
@@ -177,6 +179,7 @@ async def add_user(project_id, user_id, role_ids: list[str] | None = None,
 
 
 async def set_roles(project_id, user_id, role_ids: list[str]) -> None:
+    await project_role_repo.ensure_tables(project_id)
     uid, pid = int(user_id), int(project_id)
     pool = await ensure_pool()
     async with pool.acquire() as conn:
@@ -185,15 +188,12 @@ async def set_roles(project_id, user_id, role_ids: list[str]) -> None:
 
 
 async def _replace_roles(conn, uid: int, pid: int, role_ids: list[str]) -> None:
+    """Roles of a user inside one project live in <project>_user_role."""
+    await project_role_repo.replace_user_roles(conn, pid, uid, role_ids)
+    # drop old-style rows (global role ids tagged with this project) - superseded
     await conn.execute(
         "DELETE FROM rbac_user_roles WHERE user_id = $1 AND project_id = $2", uid, pid,
     )
-    if role_ids:
-        await conn.executemany(
-            "INSERT INTO rbac_user_roles (user_id, role_id, project_id) VALUES ($1, $2, $3) "
-            "ON CONFLICT DO NOTHING",
-            [(uid, rid, pid) for rid in role_ids],
-        )
 
 
 async def remove_user(project_id, user_id) -> bool:
@@ -210,6 +210,7 @@ async def remove_user(project_id, user_id) -> bool:
             await conn.execute(
                 "DELETE FROM rbac_user_roles WHERE user_id = $1 AND project_id = $2", uid, pid,
             )
+            await project_role_repo.clear_user_roles(conn, pid, uid)
     return not res.endswith(" 0")
 
 
@@ -232,7 +233,7 @@ async def list_users(project_id) -> list[dict]:
         ORDER BY LOWER(COALESCE(u.user_name, u.username))
         """
     )
-    role_rows = await fetch(
+    role_rows = await fetch(     # old-style rows (kept so nothing disappears)
         "SELECT ur.user_id, r.id, r.name FROM rbac_user_roles ur "
         "JOIN rbac_roles r ON r.id = ur.role_id WHERE ur.project_id = $1 ORDER BY r.name",
         pid,
@@ -240,6 +241,8 @@ async def list_users(project_id) -> list[dict]:
     roles_by_user: dict[str, list] = {}
     for rr in role_rows:
         roles_by_user.setdefault(str(rr["user_id"]), []).append({"id": rr["id"], "name": rr["name"]})
+    for uid_, roles in (await project_role_repo.roles_by_user(pid)).items():
+        roles_by_user.setdefault(uid_, []).extend(roles)
     return [
         {
             "user_id": str(r["user_id"]),
