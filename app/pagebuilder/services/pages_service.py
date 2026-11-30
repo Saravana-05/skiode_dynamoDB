@@ -1,9 +1,9 @@
-from ..utils.query_loader import load_queries
-from ..core.database import fetch, fetchrow, execute, ensure_pool
-from ..utils.json_serializers import to_jsonb, from_jsonb
-from ..utils.page_access import normalize_access, decide_access
-from ..core.config import settings
-from . import rbac_service
+from app.utils.query_loader import load_queries
+from app.core.database import fetch, fetchrow, execute, ensure_pool
+from app.utils.json_serializers import to_jsonb, from_jsonb
+from app.pagebuilder.utils.page_access import normalize_access, decide_access
+from app.core.config import settings
+from app.services import rbac_service
 
 PAGE_RESOURCE_PREFIX = "page:"
 PAGE_ACTION = "view"
@@ -64,7 +64,7 @@ class PagesService:
         skipped silently (the page is then simply not grantable until they do).
         """
         try:
-            from ..db.repositories import rbac_repo
+            from app.db.repositories import rbac_repo
             name = page_resource(slug)
             res = await rbac_repo.get_resource_by_name(name)
             if not res:
@@ -129,7 +129,7 @@ class PagesService:
         """Who is asking: signed in?, admin?, email, RBAC role names."""
         if not user or not user.get("user_id"):
             return {"signed_in": False}
-        from ..db.repositories import user_repo, rbac_repo
+        from app.db.repositories import user_repo, rbac_repo
         email, roles = None, []
         try:
             u = await user_repo.get_by_user_id(user["user_id"])
@@ -176,7 +176,7 @@ class PagesService:
         page_project = dict(page).get("project_id")
         if (page_project is not None and a["visibility"] != "public"
                 and not viewer.get("is_admin") and rbac_service.settings_project_isolation()):
-            from ..idam.repositories import project_member_repo
+            from app.idam.repositories import project_member_repo
             if not await project_member_repo.is_member(user["user_id"], page_project):
                 return "forbidden", None
         row = await fetchrow(pg_q["get_version"], page["id"], page["published_version"])

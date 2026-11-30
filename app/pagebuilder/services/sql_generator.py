@@ -26,7 +26,7 @@ Query Definition JSON shape:
 """
 import re
 
-from .relationship_resolver import JoinEdge
+from app.pagebuilder.services.relationship_resolver import JoinEdge
 
 _IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 

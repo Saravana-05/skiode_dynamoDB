@@ -17,10 +17,10 @@ from typing import Any, Literal
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
-from ..utils.decorators import handle_errors
-from ..core.config import settings
+from app.utils.decorators import handle_errors
+from app.core.config import settings
 
-from ..db.repositories.postgres.relationship_repo import get_query_definition, run_select
+from app.pagebuilder.repositories.relationship_repo import get_query_definition, run_select
 
 router = APIRouter(prefix="/query-builder", tags=["Query Builder - Relational Queries"])
 
@@ -126,7 +126,7 @@ class QueryDefinitionRequest(BaseModel):
 @handle_errors
 async def create_relationship(body: RelationshipRequest, request: Request):
     _require_postgres()
-    from ..db.repositories.postgres.relationship_repo import save_relationship
+    from app.pagebuilder.repositories.relationship_repo import save_relationship
     result = await save_relationship(
         body.from_dmo, body.to_dmo, body.from_field, body.to_field,
         body.cardinality, body.label,
@@ -138,7 +138,7 @@ async def create_relationship(body: RelationshipRequest, request: Request):
 @handle_errors
 async def get_relationships(request: Request):
     _require_postgres()
-    from ..db.repositories.postgres.relationship_repo import list_relationships
+    from app.pagebuilder.repositories.relationship_repo import list_relationships
     rows = await list_relationships()
     return {"status": "success", "count": len(rows), "data": rows}
 
@@ -150,7 +150,7 @@ async def get_relationships(request: Request):
 @handle_errors
 async def get_relationships_for(dmo: str, request: Request):
     _require_postgres()
-    from ..db.repositories.postgres.relationship_repo import list_relationships_for
+    from app.pagebuilder.repositories.relationship_repo import list_relationships_for
     rows = await list_relationships_for(dmo)
     return {"status": "success", "dmo": dmo, "count": len(rows), "data": rows}
 
@@ -159,7 +159,7 @@ async def get_relationships_for(dmo: str, request: Request):
 @handle_errors
 async def remove_relationship(relationship_id: int, request: Request):
     _require_postgres()
-    from ..db.repositories.postgres.relationship_repo import delete_relationship
+    from app.pagebuilder.repositories.relationship_repo import delete_relationship
     result = await delete_relationship(relationship_id)
     if result["status"] == "not_found":
         raise HTTPException(status_code=404, detail="Relationship not found")
@@ -183,9 +183,9 @@ def _check_filter_tree_depth(node: dict, depth: int = 1) -> None:
 # ── shared: resolve join plan + generate SQL ────────────────────
 
 async def _resolve_and_generate(query_json: dict) -> tuple[str, list]:
-    from ..db.repositories.postgres.relationship_repo import list_relationships
-    from ..services.relationship_resolver import RelationshipResolver
-    from ..services.sql_generator import SqlGenerator, SqlGenerationError
+    from app.pagebuilder.repositories.relationship_repo import list_relationships
+    from app.pagebuilder.services.relationship_resolver import RelationshipResolver
+    from app.pagebuilder.services.sql_generator import SqlGenerator, SqlGenerationError
 
     if query_json.get("filter_tree"):
         _check_filter_tree_depth(query_json["filter_tree"])
@@ -199,7 +199,7 @@ async def _resolve_and_generate(query_json: dict) -> tuple[str, list]:
         raise HTTPException(status_code=400, detail=str(e))
 
     # Domain models of a project live in that project's PostgreSQL schema.
-    from ..db.repositories.postgres.datastore_repo import schemas_of
+    from app.db.repositories.postgres.datastore_repo import schemas_of
     dmos = set(query_json["objects"])
     for edge in join_plan:
         dmos.update((edge.left_dmo, edge.right_dmo))
@@ -231,9 +231,7 @@ async def preview_query(body: QueryDefinitionRequest, request: Request):
 async def execute_query(body: QueryDefinitionRequest, request: Request):
     _require_postgres()
     import time
-    from ..db.repositories.postgres.relationship_repo import (
-        save_query_definition, save_generated_sql, run_select,
-    )
+    from app.pagebuilder.repositories.relationship_repo import save_query_definition, save_generated_sql, run_select
 
     query_json = body.to_json()
     sql_text, params = await _resolve_and_generate(query_json)
@@ -270,7 +268,7 @@ async def execute_query(body: QueryDefinitionRequest, request: Request):
 @handle_errors
 async def get_definitions(request: Request):
     _require_postgres()
-    from ..db.repositories.postgres.relationship_repo import list_query_definitions
+    from app.pagebuilder.repositories.relationship_repo import list_query_definitions
     rows = await list_query_definitions()
     return {"status": "success", "count": len(rows), "data": rows}
 
@@ -279,7 +277,7 @@ async def get_definitions(request: Request):
 @handle_errors
 async def get_definition(query_definition_id: int, request: Request):
     _require_postgres()
-    from ..db.repositories.postgres.relationship_repo import get_query_definition
+    from app.pagebuilder.repositories.relationship_repo import get_query_definition
     definition = await get_query_definition(query_definition_id)
     if not definition:
         raise HTTPException(status_code=404, detail="Query definition not found")
@@ -290,7 +288,7 @@ async def get_definition(query_definition_id: int, request: Request):
 @handle_errors
 async def get_domain_objects(request: Request):
     _require_postgres()
-    from ..db.repositories.postgres.relationship_repo import list_domain_objects
+    from app.pagebuilder.repositories.relationship_repo import list_domain_objects
     rows = await list_domain_objects()
     return {"status": "success", "data": rows}
 

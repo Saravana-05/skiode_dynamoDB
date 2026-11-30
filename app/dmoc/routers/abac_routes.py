@@ -11,10 +11,10 @@ Reading needs a logged-in user. Changing rules needs an admin, or the
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
-from ..dependencies.auth_dependency import get_current_user
-from ..dependencies.rbac_dependency import require_permission
-from ..services import abac_service as svc
-from ..utils.decorators import handle_errors
+from app.dependencies.auth_dependency import get_current_user
+from app.dependencies.rbac_dependency import require_permission
+from app.services import abac_service as svc
+from app.utils.decorators import handle_errors
 
 router = APIRouter(prefix="/abac", tags=["ABAC"])
 can_design = [Depends(require_permission("edit", "domain_model"))]
