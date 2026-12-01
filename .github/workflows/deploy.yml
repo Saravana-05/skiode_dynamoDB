@@ -47,13 +47,31 @@ jobs:
 
             docker pull "$IMAGE"
             docker rm -f skiode-backend || true
+
+            # Bridge network + host-gateway so "host.docker.internal" (the server's
+            # Postgres on port 5432) resolves. Port 8080 on the server -> 8000 in the container.
             docker run -d \
               --name skiode-backend \
-              --network host \
+              --add-host=host.docker.internal:host-gateway \
               --env-file "$ENV_FILE" \
+              -e DB_HOST=host.docker.internal \
+              -e DB_PORT=5432 \
+              -e DB_SSLMODE=disable \
+              -e CORS_ALLOWED_ORIGINS="http://192.168.0.109:3000,http://localhost:3000,http://65.1.187.170,http://192.168.0.108:8000,http://192.168.0.120:5173,http://82.29.164.12:3000,http://82.29.164.12:3001,http://82.29.164.12:3002" \
               -e ALLOW_ANONYMOUS_VIEW=true \
               -e ALLOW_ANONYMOUS_WRITE=true \
+              -p 8080:8000 \
               --restart unless-stopped \
               "$IMAGE"
+
+            # Fail the pipeline (instead of silently crash-looping) if it did not start.
+            sleep 10
+            if [ "$(docker inspect -f '{{.State.Running}}' skiode-backend)" != "true" ] || \
+               [ "$(docker inspect -f '{{.State.Restarting}}' skiode-backend)" = "true" ]; then
+              echo "ERROR: skiode-backend is not running. Last logs:"
+              docker logs --tail 60 skiode-backend
+              exit 1
+            fi
+            docker logs --tail 5 skiode-backend
 
             docker image prune -f
