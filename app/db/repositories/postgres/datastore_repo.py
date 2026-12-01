@@ -165,6 +165,28 @@ _registry_ready = False
 _meta_ready: set[str] = set()
 
 
+async def _schema_exists(name: str | None) -> bool:
+    """Does this Postgres schema really exist right now?
+
+    _meta_ready only remembers that we created <schema>.datastore_schemas earlier in
+    this process; it can't know the schema was dropped behind our back (DBeaver, a
+    script, another worker). Whenever a schema turns out to be gone, forget it, so a
+    later legitimate write re-creates it instead of trusting a stale "ready" flag.
+    """
+    if not name or name == "public":
+        return True
+    row = await fetchrow("SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname = $1", name)
+    if row is None:
+        _meta_ready.discard(name)
+        try:                                   # same idea for the per-project RBAC tables
+            from . import project_role_repo
+            project_role_repo._ready.discard(name)
+        except Exception:
+            pass
+        return False
+    return True
+
+
 async def _ensure_registry() -> None:
     global _registry_ready
     if _registry_ready:
@@ -232,14 +254,26 @@ async def _meta_of(table_name: str) -> str:
     """Reference of the datastore_schemas table that holds this domain model's row
     (public one for unregistered keys)."""
     await _ensure_registry()
-    row = await fetchrow("SELECT meta_schema FROM datastore_registry WHERE table_name = $1", table_name)
+    row = await fetchrow(
+        "SELECT r.meta_schema, (r.meta_schema = 'public' OR n.nspname IS NOT NULL) AS live "
+        "FROM datastore_registry r "
+        "LEFT JOIN pg_catalog.pg_namespace n ON n.nspname = r.meta_schema "
+        "WHERE r.table_name = $1", table_name)
+    if row and not row["live"]:
+        # The schema holding this domain model no longer exists (project dropped /
+        # schema removed manually). Treat the model as "not found" - the public table
+        # has no row for the key - instead of crashing or re-creating a ghost schema.
+        _meta_ready.discard(row["meta_schema"])
+        return await _ensure_meta("public")
     return await _ensure_meta(row["meta_schema"] if row else "public")
 
 
 async def _meta_schemas() -> list[str]:
     await _ensure_registry()
     rows = await fetch("SELECT DISTINCT meta_schema FROM datastore_registry")
-    return sorted({r["meta_schema"] for r in rows} | {"public"})
+    names = sorted({r["meta_schema"] for r in rows} | {"public"})
+    # A registered schema that was dropped is simply skipped (reads never re-create it).
+    return [s for s in names if await _schema_exists(s)]
 
 
 async def _fetch_all_meta(sql: str, *args) -> list:
@@ -468,6 +502,7 @@ async def ensure_project_schema(project_id) -> str:
     if not row:
         return "public"
     name = row["pg_schema"] or await _pick_schema_name(pid, row["name"])
+    await _schema_exists(name)          # if it was dropped, this also clears the stale caches
     await execute(f'CREATE SCHEMA IF NOT EXISTS "{name}"')
     if not row["pg_schema"]:
         await execute("UPDATE projects SET pg_schema = $2 WHERE id = $1", pid, name)
@@ -522,6 +557,7 @@ async def save_schema(
         "SELECT pg_schema, meta_schema FROM datastore_registry WHERE table_name = $1", table_name)
     if reg:
         pg_schema, meta_schema = reg["pg_schema"], reg["meta_schema"]
+        await _schema_exists(meta_schema)   # stale "ready" cache after a manual DROP SCHEMA
     else:
         pg_schema = await ensure_project_schema(project_id)
         meta_schema = pg_schema
@@ -590,7 +626,7 @@ async def list_schemas(
     if project_id is not None:
         await _ensure_registry()
         proj_schema = await project_schema_name(project_id)
-        schemas = sorted({proj_schema, "public"})
+        schemas = [s for s in sorted({proj_schema, "public"}) if await _schema_exists(s)]
     else:
         schemas = await _meta_schemas()
     rows = []
@@ -1408,6 +1444,122 @@ async def delete_domain(table_name: str, drop_table: bool = True) -> dict:
         return {"status": "success", "table_name": table_name, "table_dropped": drop_table}
     except Exception as e:
         return {"status": "error", "code": 400, "message": str(e)}
+
+
+_SCHEMA_IDENT_RE = re.compile(r"^[A-Za-z0-9_]+$")
+
+
+async def _has_relationships_table() -> bool:
+    # Checked OUTSIDE any transaction (same CockroachDB "multiple active portals"
+    # reason as in delete_domain).
+    row = await fetchrow("SELECT to_regclass('domain_relationships') AS t")
+    return bool(row and row["t"])
+
+
+async def _delete_domain_metadata(conn, keys: list[str], has_relationships: bool) -> None:
+    """Remove attributes (translations cascade), relationships and registry rows for
+    these domain-model keys. Runs on the caller's connection / transaction."""
+    if not keys:
+        return
+    await conn.execute("DELETE FROM domain_attributes WHERE dmo_name = ANY($1::varchar[])", keys)
+    if has_relationships:
+        await conn.execute(
+            "DELETE FROM domain_relationships WHERE from_dmo = ANY($1::varchar[]) OR to_dmo = ANY($1::varchar[])",
+            keys)
+    await conn.execute("DELETE FROM datastore_registry WHERE table_name = ANY($1::varchar[])", keys)
+
+
+async def purge_project(project_id, drop_schema: bool = True) -> dict:
+    """Delete everything the datastore holds for a project: its domain models'
+    attributes / translations / relationships / registry rows, its drafts and (by
+    default) its Postgres schema, which takes the domain tables, the project's own
+    datastore_schemas and its rbac_* role tables with it.
+
+    Safe when the schema is already gone (e.g. dropped by hand) - the metadata is
+    still cleaned. Safe to re-run: the project row is deleted by the caller afterwards,
+    so a failed attempt can simply be retried.
+    """
+    await _ensure_registry()
+    await _ensure_domain_attributes_table()
+    await _ensure_attribute_translations_table()
+    pid = int(project_id)
+    schema = await project_schema_name(pid)
+    own_schema = schema if schema and schema != "public" else None
+    if own_schema and (not _SCHEMA_IDENT_RE.match(own_schema) or own_schema in _RESERVED_SCHEMAS
+                       or own_schema.startswith("pg_")):
+        raise ValueError(f"Refusing to drop protected/unsafe schema {own_schema!r}")
+
+    regs = await fetch(
+        "SELECT table_name, pg_schema, meta_schema FROM datastore_registry "
+        "WHERE project_id = $1 OR ($2::varchar IS NOT NULL AND (meta_schema = $2 OR pg_schema = $2))",
+        pid, own_schema)
+    keys = [r["table_name"] for r in regs]
+
+    # Legacy models of this project that still sit in public (not migrated yet): their
+    # tables are NOT inside the project schema, so they must be dropped one by one.
+    legacy_drops: list[str] = []
+    for r in regs:
+        if r["meta_schema"] == "public":
+            row = await fetchrow(
+                "SELECT COALESCE(domain_name, table_name) AS physical FROM datastore_schemas "
+                "WHERE table_name = $1", r["table_name"])
+            if row and r["pg_schema"] != own_schema:
+                legacy_drops.append(_qualify(r["pg_schema"], row["physical"]))
+
+    drafts_table = bool((await fetchrow("SELECT to_regclass('domain_model_drafts') AS t"))["t"])
+    has_rel = await _has_relationships_table()
+
+    pool = await ensure_pool()
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            await _delete_domain_metadata(conn, keys, has_rel)
+            if keys:
+                await conn.execute("DELETE FROM datastore_schemas WHERE table_name = ANY($1::varchar[])", keys)
+            await conn.execute("DELETE FROM datastore_schemas WHERE project_id = $1", pid)
+            if drafts_table:
+                await conn.execute("DELETE FROM domain_model_drafts WHERE project_id = $1", pid)
+        # DDL outside the transaction (CockroachDB-friendly, and a failed drop never
+        # rolls the metadata clean-up back).
+        for ref in legacy_drops:
+            await conn.execute(f"DROP TABLE IF EXISTS {ref}")
+        if drop_schema and own_schema:
+            await conn.execute(f'DROP SCHEMA IF EXISTS "{own_schema}" CASCADE')
+
+    if own_schema:
+        _meta_ready.discard(own_schema)
+        try:
+            from . import project_role_repo
+            project_role_repo._ready.discard(own_schema)
+        except Exception:
+            pass
+    print(f"[datastore] Project {pid} purged: {len(keys)} domain model(s), "
+          f"schema {'dropped' if drop_schema and own_schema else 'kept'} ({own_schema}).")
+    return {"domains_removed": len(keys), "schema": own_schema,
+            "schema_dropped": bool(drop_schema and own_schema)}
+
+
+async def purge_missing_schemas() -> dict:
+    """One-off / admin cleanup for schemas that were dropped by hand: remove the
+    registry rows (and their attributes, translations, relationships) that point into a
+    Postgres schema which no longer exists. Never creates or drops anything."""
+    await _ensure_registry()
+    await _ensure_domain_attributes_table()
+    await _ensure_attribute_translations_table()
+    rows = await fetch(
+        "SELECT DISTINCT s FROM (SELECT meta_schema AS s FROM datastore_registry "
+        "UNION SELECT pg_schema FROM datastore_registry) x WHERE s <> 'public'")
+    gone = [r["s"] for r in rows if not await _schema_exists(r["s"])]
+    if not gone:
+        return {"status": "success", "missing_schemas": [], "domains_removed": 0}
+    keys = [r["table_name"] for r in await fetch(
+        "SELECT table_name FROM datastore_registry WHERE meta_schema = ANY($1::varchar[]) "
+        "OR pg_schema = ANY($1::varchar[])", gone)]
+    has_rel = await _has_relationships_table()
+    pool = await ensure_pool()
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            await _delete_domain_metadata(conn, keys, has_rel)
+    return {"status": "success", "missing_schemas": gone, "domains_removed": len(keys)}
 
 
 async def purge_orphan_attributes() -> dict:

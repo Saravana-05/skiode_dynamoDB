@@ -106,9 +106,9 @@ async def update_project_route(project_id: str, body: UpdateProjectRequest, requ
 
 @router.delete("/{project_id}", summary="Delete a project")
 @handle_errors
-async def delete_project_route(project_id: str, request: Request):
+async def delete_project_route(project_id: str, request: Request, drop_data: bool = True):
     from ..services.project_service import delete_project
-    result = await delete_project(project_id)
+    result = await delete_project(project_id, drop_data=drop_data)
     if result.get("status") == "error":
         raise HTTPException(status_code=404, detail=result.get("message"))
     return result

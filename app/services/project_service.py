@@ -174,13 +174,30 @@ async def update_project(project_id: str, payload: dict) -> dict:
     return {"status": "success", "data": project}
 
 
-async def delete_project(project_id: str) -> dict:
+async def delete_project(project_id: str, drop_data: bool = True) -> dict:
+    """Delete a project.
+
+    drop_data=True (default): also deletes everything the project owns - its domain
+    models (tables + data), attributes, relationships, drafts, role tables and its
+    Postgres schema - so the database and the metadata can never drift apart.
+    drop_data=False: only the project row, modules and user table go; the schema and
+    its domain models are left in place (the old behaviour).
+    """
     existing = await project_repo.get_project(project_id)
     if not existing:
         return {"status": "error", "message": f"Project '{project_id}' not found"}
-    # Modules can't outlive their project. Their domain models are kept
-    # (detached from the module), same leniency projects already had.
+    from ..core.config import settings
+    purged = None
+    if settings.DB_BACKEND == "postgresql":
+        from ..db.repositories.postgres import datastore_repo, project_role_repo
+        if drop_data:
+            # Before the modules/project rows go: needs projects.pg_schema to find the schema.
+            purged = await datastore_repo.purge_project(project_id, drop_schema=True)
+        else:
+            await project_role_repo.drop_tables(project_id)
+    # Modules can't outlive their project. (With drop_data=False their domain models
+    # are kept, just detached from the module.)
     await module_repo.delete_modules_of_project(project_id)
     await project_user_repo.drop_table(project_id)
     await project_repo.delete_project(project_id)
-    return {"status": "success", "message": f"Project '{project_id}' deleted"}
+    return {"status": "success", "message": f"Project '{project_id}' deleted", "purged": purged}
