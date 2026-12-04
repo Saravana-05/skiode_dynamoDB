@@ -1676,6 +1676,57 @@ async def rename_domain(
         return {"status": "error", "code": 400, "message": str(e)}
 
 
+_JUNCTION_SYSTEM_FIELDS = {
+    "id", "created_at", "updated_at", "deleted_at",
+    "isActive", "fromDate", "toDate", "versionOf",
+}
+
+
+def _norm_domain(name) -> str:
+    """Comparable form of a domain name: the project suffix (\"Client__18\",
+    \"Client_13_1\") and underscores are dropped, case is ignored."""
+    s = re.sub(r"(_+\d+)+$", "", str(name or ""))
+    return s.replace("_", "").lower()
+
+
+def _junction_ends(schema: list) -> list[str] | None:
+    """The two normalised domain names a junction table links, in stored order
+    (owning side first), or None when `schema` is not junction-shaped."""
+    real = [f.get("field_id", "") for f in (schema or [])
+            if f.get("field_id") not in _JUNCTION_SYSTEM_FIELDS]
+    if len(real) < 2 or not all(fid.endswith("Id") for fid in real):
+        return None
+    return [_norm_domain(fid[:-2]) for fid in real[:2]]
+
+
+async def _junctions_for_field(table_name: str, field: dict, domain_name: str | None) -> list[str]:
+    """Keys of the junction tables that back relation field `field` of
+    `table_name` (e.g. Task.client -> Task_Client__18)."""
+    meta = await _meta_of(table_name)
+    row = await fetchrow(f"SELECT project_id FROM {meta} WHERE table_name = $1", table_name)
+    project_id = row["project_id"] if row else None
+
+    owner = {_norm_domain(table_name), _norm_domain(domain_name)} - {""}
+    related = {_norm_domain(field.get("relatedDomain")),
+               _norm_domain(field.get("listDomain")),
+               _norm_domain((field.get("related_domain_model") or {}).get("linked_with")),
+               _norm_domain(field.get("field_id"))} - {""}
+
+    found: list[str] = []
+    for entry in await list_schemas(project_id):
+        key = entry["table_name"]
+        if key == table_name:
+            continue
+        # Same project only: an unrelated project's tables must never be touched.
+        if project_id is not None and str(entry.get("project_id")) != str(project_id):
+            continue
+        ends = _junction_ends(entry["schema"])
+        # Owning side is the first Id column; the other one is the related domain.
+        if ends and ends[0] in owner and ends[1] in related:
+            found.append(key)
+    return found
+
+
 async def delete_field(table_name: str, field_id: str) -> dict:
     """Remove one attribute: from the schema JSON, the table column, and
     the attribute/translation rows."""
@@ -1692,6 +1743,9 @@ async def delete_field(table_name: str, field_id: str) -> dict:
         if len(new_schema) == len(schema):
             return {"status": "error", "code": 404, "message": f"Field '{field_id}' not found in '{table_name}'"}
 
+        removed = next(f for f in schema if f.get("field_id") == field_id)
+        junctions = await _junctions_for_field(table_name, removed, current.get("domain_name"))
+
         await execute(f'ALTER TABLE IF EXISTS {await _ref(table_name)} DROP COLUMN IF EXISTS "{field_id}"')
         await execute(
             f"UPDATE {await _meta_of(table_name)} SET schema = $1 WHERE table_name = $2",
@@ -1703,7 +1757,20 @@ async def delete_field(table_name: str, field_id: str) -> dict:
             "DELETE FROM domain_attributes WHERE dmo_name = $1 AND dmo_attribute_name = $2",
             table_name, field_id,
         )
-        return {"status": "success", "table_name": table_name, "field_id": field_id}
+        # A relation field (Task.client, Task.output ...) is backed by a junction
+        # table (Task_Client__18). Drop it with the field: otherwise the page
+        # builder keeps discovering the relation from that junction table and
+        # shows a tab for a field that no longer exists.
+        dropped: list[str] = []
+        for junction in junctions:
+            res = await delete_domain(junction, True)
+            if res.get("status") == "success":
+                dropped.append(junction)
+            else:
+                print(f"[datastore] Could not drop junction '{junction}' for "
+                      f"{table_name}.{field_id}: {res.get('message')}")
+        return {"status": "success", "table_name": table_name, "field_id": field_id,
+                "junctions_dropped": dropped}
     except Exception as e:
         return {"status": "error", "code": 400, "message": str(e)}
 

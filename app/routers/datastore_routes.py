@@ -836,6 +836,10 @@ async def delete_field_route(table_name: str, field_id: str, request: Request):
     from ..db.repositories.datastore_repo import delete_field as _delete
     result = await _delete(table_name, field_id)
     _raise_if_error(result)
+    # Junction tables dropped together with the field: remove their ABAC rules too.
+    from ..services import abac_service
+    for junction in result.get("junctions_dropped", []):
+        await abac_service.delete_rules(junction)
     return result
 
 
