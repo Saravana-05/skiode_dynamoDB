@@ -7,8 +7,7 @@ assigns their roles *inside that project only* (see project_user_repo).
 """
 from fastapi import HTTPException
 
-from ..db.repositories import rbac_repo
-from ..db.repositories.postgres import project_repo, project_user_repo
+from ..db.repositories.postgres import project_repo, project_role_repo, project_user_repo
 from . import rbac_service
 
 
@@ -23,11 +22,13 @@ async def _project_or_404(project_id: str) -> dict:
     return project
 
 
-async def _check_roles(role_ids: list[str]) -> list[str]:
+async def _check_roles(project_id: str, role_ids: list[str]) -> list[str]:
+    """Roles given inside a project are the PROJECT's own roles
+    (<project schema>.rbac_role), not the global rbac_roles table."""
     ids = list(dict.fromkeys(role_ids))
     for rid in ids:
-        if not await rbac_repo.get_role(rid):
-            _bad(f"Role not found: {rid}", 400)
+        if not await project_role_repo.get_role(project_id, rid):
+            _bad(f"Role not found in this project: {rid}", 400)
     return ids
 
 
@@ -48,7 +49,7 @@ async def add_user(caller: dict, project_id: str, user_id: str | None, role_ids:
     role_ids         -> roles for this project (None = leave roles alone)
     """
     await _project_or_404(project_id)
-    roles = await _check_roles(role_ids) if role_ids is not None else None
+    roles = await _check_roles(project_id, role_ids) if role_ids is not None else None
 
     if user_id:
         await rbac_service._assert_user_in_scope(caller, user_id)   # 404 for other orgs
@@ -72,7 +73,7 @@ async def set_user_roles(caller: dict, project_id: str, user_id: str, role_ids: 
     await rbac_service._assert_user_in_scope(caller, user_id)
     if not await project_user_repo.is_in_project(project_id, user_id):
         _bad("User is not in this project's user table", 404)
-    await project_user_repo.set_roles(project_id, user_id, await _check_roles(role_ids))
+    await project_user_repo.set_roles(project_id, user_id, await _check_roles(project_id, role_ids))
     users = await project_user_repo.list_users(project_id)
     return {"status": "success", "data": next((u for u in users if u["user_id"] == str(user_id)), None)}
 
