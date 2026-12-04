@@ -12,6 +12,9 @@ Usage on a route:
 Permissions are looked up in the database on every call (not copied from
 the JWT), so role changes take effect immediately without a re-login.
 """
+import logging
+import re
+
 from fastapi import Depends, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
@@ -20,7 +23,12 @@ from ..core.security import verify_token
 from ..services import rbac_service
 from .auth_dependency import get_current_user
 
+log = logging.getLogger("rbac")
+
 _optional_bearer = HTTPBearer(auto_error=False)
+
+# Domain keys carry their project id as a suffix, e.g. "Client__18" -> project 18
+_PROJECT_SUFFIX_RE = re.compile(r"__(\d+)")
 
 
 def require_admin(current_user: dict = Depends(get_current_user)) -> dict:
@@ -37,15 +45,36 @@ def _anonymous_allowed(action: str) -> bool:
 
 
 async def _project_of(resource: str):
-    """Project a domain model belongs to (None = global / not a domain model)."""
+    """Project a domain model belongs to (None = global / not a domain model).
+
+    1. Look it up in the datastore (source of truth).
+    2. If that fails or finds no project, fall back to the "__<id>" suffix in
+       the key (e.g. "Client__18" -> 18) so a project role is never silently
+       ignored and replaced by a global-roles-only check.
+    Every failure is logged instead of being swallowed.
+    """
     if settings.DB_BACKEND != "postgresql":
         return None
+
+    project_id = None
     try:
         from ..db.repositories import datastore_repo
         schema = await datastore_repo.get_schema(resource)
+        if isinstance(schema, dict):
+            project_id = schema.get("project_id")
+        elif schema is not None:
+            log.warning("[RBAC] get_schema(%r) returned %s, expected a dict with project_id",
+                        resource, type(schema).__name__)
     except Exception:
-        return None
-    return (schema or {}).get("project_id")
+        log.exception("[RBAC] get_schema(%r) failed while resolving the project", resource)
+
+    if project_id is None:
+        m = _PROJECT_SUFFIX_RE.search(resource or "")
+        if m:
+            project_id = int(m.group(1))
+            log.warning("[RBAC] project of %r not found in datastore; using suffix -> %s",
+                        resource, project_id)
+    return project_id
 
 
 def require_permission(action: str, resource: str | None = None, resource_param: str = "table_name"):

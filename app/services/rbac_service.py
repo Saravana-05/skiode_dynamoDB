@@ -13,6 +13,7 @@ Admin bypass
   /rbac admin API. That also solves bootstrapping: the first admin can set
   everything up before any role exists.
 """
+import logging
 import re
 
 from fastapi import HTTPException
@@ -20,6 +21,8 @@ from fastapi import HTTPException
 from ..db.repositories import rbac_repo, user_repo
 from . import abac_service
 from ..utils.password import hash_password
+
+log = logging.getLogger("rbac")
 
 ADMIN_ROLES = ("PRODUCT_ADMIN", "ORG_ADMIN")
 
@@ -97,30 +100,46 @@ async def user_has_permission(current_user: dict, resource: str, action: str, pr
     Project-scoped resource  -> user must be a member of that project, and only
                                 global roles + roles given in that project count.
     No project (global)      -> same behaviour as before.
+
+    Every denial is logged (logger "rbac", WARNING) with the reason, e.g.
+        [RBAC] DENY user=12 view:Client__18 project_id=18 reason=not a member
     """
     if is_admin(current_user):
         return True
     user_id = current_user["user_id"]
+    tag = f"user={user_id} {action}:{resource} project_id={project_id!r}"
 
     if project_id is not None and settings_project_isolation():
         from ..idam.repositories import project_member_repo
         if not await project_member_repo.is_member(user_id, project_id):
+            log.warning("[RBAC] DENY %s reason=not a member of the project", tag)
             return False
 
     # Domain ABAC rules first: deny wins, allow grants, no opinion -> RBAC.
+    role_names: list[str] = []
+    decision = None
     try:
         role_names = [r["name"] for r in await rbac_repo.get_user_roles(user_id, project_id, all_projects)]
         decision = await abac_service.decide_for(role_names, resource, action)
     except Exception:
+        log.exception("[RBAC] ABAC/role lookup failed for %s; falling back to RBAC", tag)
         decision = None
     if decision == "deny":
+        log.warning("[RBAC] DENY %s roles=%s reason=ABAC rule denies", tag, role_names)
         return False
     if decision == "allow":
         return True
 
     perms = await rbac_repo.get_user_permissions(user_id, project_id, all_projects)
     r, a = resource.lower(), action.lower()
-    return any(p["resource"].lower() == r and p["action"].lower() == a for p in perms)
+    allowed = any(p["resource"].lower() == r and p["action"].lower() == a for p in perms)
+    if not allowed:
+        log.warning(
+            "[RBAC] DENY %s roles=%s reason=no matching permission (user holds %d permissions, "
+            "%d on this resource)",
+            tag, role_names, len(perms), sum(1 for p in perms if p["resource"].lower() == r),
+        )
+    return allowed
 
 
 def settings_project_isolation() -> bool:
